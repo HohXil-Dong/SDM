@@ -1,34 +1,17 @@
-#!/usr/bin/env python3
-"""Generate SDM's GPS/InSAR offset and geocentric small-rotation matrix.
+"""GPS helper for make_sdm_corrections.py; no separate command-line interface.
 
-Usage: python3 Script/make_offset_euler.py input.dat output.dat --mode gps
-       python3 Script/make_offset_euler.py insar_sdm.dat output.dat --mode insar
-GPS input: latitude longitude [deg], north/east positive; # comments allowed.
-InSAR input: latitude longitude displacement sigma incidence_deg azimuth_deg,
-as written by insar_to_sdm.py. Use --inc-col/--azi-col for angle columns
-(defaults: 5/6). Incidence is measured from up (0..180 deg); azimuth is
-clockwise from north. The projection, including its sign, follows SDM:
-G_projected = sin(i)*cos(a)*G_N + sin(i)*sin(a)*G_E + cos(i)*G_U.
-Use --lat-col/--lon-col for one-based column numbers (defaults: 1/2),
-and --skiprows for header lines (default: 0). Blank lines and other columns
-are ignored. The output must differ from the input.
-Output: one header line, then a (3 * nstations, 6) GPS matrix or an
-(nobservations, 6) InSAR matrix. The default mode is gps.
-GPS rows: all north, all east, all up; input order within each block.
-InSAR rows: one projected observation per input row, in input order.
-Columns: b_N, b_E, b_U [m], omega_X, omega_Y, omega_Z [rad].
-Rotation follows u_ECEF = omega cross r, using a sphere of radius 6371000 m.
-Offsets are constants in each station's own NEU components, not ECEF translations.
-In GPS mode, all three components must use the same station list and order.
-Requires NumPy. Matrix entries are unweighted metres per parameter unit.
+Sphere radius: 6371000 m; rotation is omega cross r. Offsets are local NEU
+translations [m], rotation parameters are radians. GPS component directions
+come from the fixed incidence/azimuth in .inp, not filenames or dataset order.
 """
-
-import argparse
-from pathlib import Path
 
 import numpy as np
 
 EARTH_RADIUS_M = 6_371_000.0
+GPS_MODES = ("offset", "euler", "offset-euler")
+PARAMETERS = (("b_N", "m"), ("b_E", "m"), ("b_U", "m"),
+              ("omega_X", "rad"), ("omega_Y", "rad"), ("omega_Z", "rad"))
+EULER_ZERO_TOLERANCE = 8 * np.finfo(float).eps * EARTH_RADIUS_M
 
 
 def offset_euler_matrix(stations):
@@ -61,73 +44,50 @@ def offset_euler_matrix(stations):
     return matrix
 
 
-def insar_offset_euler_matrix(stations, angles):
-    """Project to each point's (incidence, azimuth) [deg]; return (N, 6)."""
-    matrix = offset_euler_matrix(stations)
-    n = len(stations)
-    if angles.ndim != 2 or angles.shape != (n, 2):
-        raise ValueError("Expected one incidence/azimuth pair per observation")
-    if not np.all(np.isfinite(angles)):
-        raise ValueError("Observation angles must be finite")
-    if np.any((angles[:, 0] < 0) | (angles[:, 0] > 180)):
-        raise ValueError("Incidence must be between 0 and 180 degrees from up")
-
-    incidence, azimuth = np.deg2rad(angles).T
-    c_north = np.sin(incidence) * np.cos(azimuth)
-    c_east = np.sin(incidence) * np.sin(azimuth)
-    c_up = np.cos(incidence)
-    return (c_north[:, None] * matrix[:n]
-            + c_east[:, None] * matrix[n:2 * n]
-            + c_up[:, None] * matrix[2 * n:])
+def gps_component(angles):
+    """Identify positive N/E/U from fixed incidence/azimuth, in degrees."""
+    if angles is None:
+        raise ValueError("GPS requires fixed incidence/azimuth in .inp")
+    incidence, azimuth = np.deg2rad(angles)
+    direction = np.array([np.sin(incidence)*np.cos(azimuth),
+                          np.sin(incidence)*np.sin(azimuth), np.cos(incidence)])
+    for name, axis in zip("NEU", np.eye(3)):
+        if np.allclose(direction, axis, rtol=0, atol=1e-12):
+            return name
+    raise ValueError(f"GPS direction must be positive N/E/U, got {angles}")
 
 
-def main():
-    parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
-    parser.add_argument("input", type=Path,
-                        help="GPS coordinate file or SDM InSAR observation file")
-    parser.add_argument("output", type=Path, help="Output correction-matrix file")
-    parser.add_argument("--mode", choices=("gps", "insar"), default="gps",
-                        help="Observation mode (default: gps)")
-    parser.add_argument("--lat-col", type=int, default=1, metavar="COL",
-                        help="Latitude column, counted from 1 (default: 1)")
-    parser.add_argument("--lon-col", type=int, default=2, metavar="COL",
-                        help="Longitude column, counted from 1 (default: 2)")
-    parser.add_argument("--inc-col", type=int, default=5, metavar="COL",
-                        help="InSAR incidence column [deg], from 1 (default: 5)")
-    parser.add_argument("--azi-col", type=int, default=6, metavar="COL",
-                        help="InSAR azimuth column [deg], from 1 (default: 6)")
-    parser.add_argument("--skiprows", type=int, default=0, metavar="N",
-                        help="Number of physical header lines to skip (default: 0)")
-    args = parser.parse_args()
-    columns = (args.lat_col, args.lon_col)
-    if args.mode == "insar":
-        columns += (args.inc_col, args.azi_col)
-    if min(columns) < 1 or len(set(columns)) != len(columns):
-        parser.error("Input columns must be positive and different")
-    if args.skiprows < 0:
-        parser.error("--skiprows must be nonnegative")
-    if (args.output.resolve() == args.input.resolve()
-            or (args.output.exists() and args.output.samefile(args.input))):
-        raise ValueError("The output must differ from the input coordinate file")
-
-    data = np.loadtxt(args.input, ndmin=2, skiprows=args.skiprows,
-                      usecols=tuple(col - 1 for col in columns))
-    if args.mode == "gps":
-        matrix = offset_euler_matrix(data)
-        rows = "N then E then U"
-    else:
-        matrix = insar_offset_euler_matrix(data[:, :2], data[:, 2:])
-        rows = "projected observations in input order"
-    np.savetxt(
-        args.output,
-        matrix,
-        fmt="%.12e",
-        header=f"rows: {rows}; columns: "
-        "b_N[m] b_E[m] b_U[m] omega_X[rad] omega_Y[rad] omega_Z[rad]",
-    )
-
-
-if __name__ == "__main__":
-    main()
+def gps_matrix(coordinates, angles, mode):
+    """Stack a GPS group's component rows into one shared, canonical NEU/XYZ basis."""
+    if mode not in GPS_MODES:
+        raise ValueError(f"GPS mode must be one of {GPS_MODES}")
+    if len(coordinates) not in (2, 3) or len(angles) != len(coordinates):
+        raise ValueError("A GPS group must contain two or three component datasets")
+    components = [gps_component(pair) for pair in angles]
+    if len(set(components)) != len(components):
+        raise ValueError(f"Duplicate GPS component directions: {components}")
+    blocks = []
+    for points, component in zip(coordinates, components):
+        count, axis = len(points), "NEU".index(component)
+        blocks.append(offset_euler_matrix(points)[axis*count:(axis+1)*count])
+    full = np.vstack(blocks)
+    if mode == "offset":
+        full[:, 3:] = 0
+    elif mode == "euler":
+        full[:, :3] = 0
+    active = np.any(full != 0, axis=0)
+    active[3:] = np.max(np.abs(full[:, 3:]), axis=0) > EULER_ZERO_TOLERANCE
+    if mode != "offset" and not active[3:].any():
+        raise ValueError("The GPS group has no Euler response")
+    matrix = full[:, active]
+    # Scaling is only for rank detection; matrix entries retain physical units.
+    norms = np.linalg.norm(matrix, axis=0)
+    if np.linalg.matrix_rank(matrix / norms) < matrix.shape[1]:
+        raise ValueError("GPS correction columns are dependent for these stations")
+    parameters = [p for p, keep in zip(PARAMETERS, active) if keep]
+    return matrix, parameters, {
+        "components": components, "earth_radius_m": EARTH_RADIUS_M,
+        "euler_zero_tolerance_m_per_rad": EULER_ZERO_TOLERANCE,
+        "omitted_euler_axes": [p[0] for p, keep in zip(PARAMETERS[3:], active[3:])
+                               if mode != "offset" and not keep],
+    }

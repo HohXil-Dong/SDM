@@ -228,21 +228,20 @@
 # The initial smoothing norm must be nonzero for this normalization.
 #
 # Spatial scaling modes (sdmzhy/sdmgrnmat): use only izhy = 0 or 1.
-#   0: zhy(ips) = 1 for every patch; no Zhang spatial scaling or final column
-#      normalization of the smoothing matrix.
+#   0: zhy(ips) = 1 for every patch; no Zhang spatial scaling.
 #   1: compute one location-dependent factor per patch from both raw projected
 #      unit-slip responses G_strike and G_updip, before applying data weights:
 #        t_i = sqrt(mean_over_observations(G_strike_i^2 + G_updip_i^2))
 #        zhy_i = t_i / sqrt(mean_over_patches(t_i^2)).
 #      Both slip components share this factor: q_i = zhy_i*slip_i, and the
 #      observation columns are divided by zhy_i. Smoothing entries for target
-#      patch j and source patch i are multiplied by zhy_j/zhy_i. The code then
-#      additionally normalizes each smoothing column to unit L2 norm.
+#      patch j and source patch i are multiplied by zhy_j/zhy_i. No additional
+#      smoothing-column normalization is applied.
 # This mode changes the spatial smoothing penalty; it is not just a step-size
 # setting or a prescribed depth weight. Each t_i must be nonzero.
 # The code applies it for either ismooth mode; stress smoothing does not disable it.
-# With ndpar > 0, keep izhy = 0: current column normalization divides the zero
-# correction columns by zero. This example therefore uses izhy = 0.
+# Correction columns remain zero in the smoothing matrix; ndpar > 0 can be
+# combined with either izhy value. Use equal or approximately equal patch areas.
 # zhyrelax is independent: its file supplies iteration-step factors even when
 # izhy = 0. These factors are cycled; they are not the patch weights zhy(ips).
 #-------------------------------------------------------------------------------
