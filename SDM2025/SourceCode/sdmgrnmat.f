@@ -8,7 +8,7 @@ c
 c     Last modified: Zhuhai, Dec 7, 2025, by R. Wang
 c
       integer*4 i,j,m,n,igd,ira,ips,iobs,jps,ipar
-      real*8 sd,paru,wfsum,dal,daw
+      real*8 paru,wfsum,dal,daw
       real*8 dcg(4),flr(-1:1),fud(-1:1)
 c
 c     observation matrix
@@ -146,19 +146,6 @@ c
           enddo
         enddo
       endif
-c
-      if(izhy.eq.0)return
-
-      do n=1,nsys
-        sd=0.d0
-        do m=1,nsmo
-          sd=sd+smogrnmat(m,n)**2
-        enddo
-        sd=dsqrt(sd)
-        do m=1,nsmo
-          smogrnmat(m,n)=smogrnmat(m,n)/sd
-        enddo
-      enddo
 c
       return
       end
