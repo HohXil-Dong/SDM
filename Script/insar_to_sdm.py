@@ -33,9 +33,8 @@ def sdm_observations(data):
         raise ValueError("All input values must be finite")
     if np.any(data[:, 6] <= 0):
         raise ValueError("Measurement errors must be positive")
-    direction_cosines = data[:, 3:6]
-    up, north, east = direction_cosines.T
-    norm = np.linalg.norm(direction_cosines, axis=1)
+    up, north, east = data[:, 3:6].T
+    norm = np.linalg.norm(data[:, 3:6], axis=1)
     # Allow norm error from direction cosines rounded to 0.001.
     if np.any(np.abs(norm - 1.0) > 0.001):
         raise ValueError("Columns 4-6 must be near-unit UNE direction cosines")

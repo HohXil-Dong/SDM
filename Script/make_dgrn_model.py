@@ -203,7 +203,6 @@ def plot_velocity_model(path, model, title):
     axes.legend()
     figure.tight_layout()
     figure.savefig(path, dpi=200)
-    return figure
 
 
 def main():

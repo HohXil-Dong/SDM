@@ -7,17 +7,16 @@ settings; disable correction in both stages. See checkerboard_guide_zh.md.
 
 import argparse
 import csv
-from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
-import shlex
 import shutil
 import subprocess
 
 import numpy as np
 
 from make_sdm_checkerboard import read_model
+from sdm_input import parse_input, render_input, read_observations, check_sdm_filename
 
 
 GEOMETRY_COLUMNS = (0, 1, 2, 3, 4, 5, 6, 10, 11)
@@ -30,137 +29,6 @@ MODEL_METRICS = (
 )
 MODEL_CSV = "invwork_resolution_metrics.csv"
 FIT_CSV = "invwork_dataset_fit.csv"
-
-
-@dataclass
-class Dataset:
-    filename: str
-    settings: str
-    weight: float
-    fixed_direction: bool
-
-
-@dataclass
-class Template:
-    prefix: list
-    observation_record: str
-    datasets: list
-    ns: int
-    datunit: float
-    nheader: int
-    niter: int
-    relaxation: str
-    smoothing: str
-    slipout: str
-    gdout: list
-    dependencies: list
-    original_files: list
-
-
-def check_sdm_filename(name):
-    """SDM uses character*80 filenames, quoted in its input records."""
-    if len(os.fsencode(name)) > 80 or any(c in name for c in "'\"\n\r"):
-        raise ValueError(f"Invalid SDM filename: {name}")
-
-
-def parse_template(path):
-    """Read records in sdmgetinp.f order; keep scientific records unchanged."""
-    # Keep legacy comment bytes until comments/correction bounds are discarded.
-    records = [line for line in path.read_text(encoding="utf-8", errors="surrogateescape").splitlines()
-               if line.strip() and not line.lstrip().startswith("#")]
-    fields = [shlex.split(line, comments=False) for line in records]
-    iearth, idisc, ns = int(fields[0][0]), int(fields[2][0]), int(fields[3][0])
-    if iearth not in (0, 1, 2) or idisc not in (0, 1) or not 1 <= ns <= 99:
-        raise ValueError("Invalid Earth/fault settings")
-
-    dependencies, filenames = [], []
-    if iearth in (1, 2):
-        directory, *names = fields[1]
-        suffixes = (".ss", ".ds", ".cl") if iearth == 1 else ("",)
-        dependencies.extend(Path(directory) / (name + suffix)
-                            for name in names for suffix in suffixes)
-        filenames.extend(fields[1])
-
-    position = 4
-    for _ in range(ns):
-        if idisc == 0:
-            dependencies.append(Path(fields[position][4]))
-            filenames.append(fields[position][4])
-            position += 1
-        else:
-            position += 3 + int(fields[position + 2][0])
-    prefix = records[:position]
-    observation_record = records[position]
-    tokens = fields[position]
-    ngd, datunit, nheader = int(tokens[0]), float(tokens[1].upper().replace("D", "E")), int(tokens[2])
-    if ngd <= 0 or not np.isfinite(datunit) or datunit <= 0 or nheader < 0:
-        raise ValueError("Invalid observation settings")
-    position += 1
-    datasets = []
-    for _ in range(ngd):
-        filename = fields[position][0]
-        settings, tokens = records[position + 1], fields[position + 1]
-        weight, direction = float(tokens[0].upper().replace("D", "E")), int(tokens[1])
-        if not np.isfinite(weight) or weight <= 0 or len(tokens) != (4 if direction == 1 else 2):
-            raise ValueError("Invalid dataset weight/direction")
-        datasets.append(Dataset(filename, settings, weight, direction == 1))
-        position += 2
-    tokens = fields[position]
-    ndpar = int(tokens[0])
-    original_files = [Path(tokens[1])] if ndpar else []
-    position += 1 + ndpar  # Skip the correction record and its bounds.
-    tokens = fields[position]
-    niter, relaxation = int(tokens[0]), tokens[1]
-    if niter <= 0:
-        raise ValueError("Template niter must be positive")
-    dependencies.append(Path(relaxation))
-    smoothing = records[position + 1]
-    slipout = fields[position + 2][0]
-    output_names = [name for row in fields[position + 3:] for name in row]
-    if ndpar < 0 or len(output_names) != ngd + bool(ndpar):
-        raise ValueError("Invalid correction/output records")
-    filenames.extend([relaxation, slipout, *output_names, *(d.filename for d in datasets)])
-    for name in filenames:
-        check_sdm_filename(name)
-    original_files.extend(Path(name) for name in output_names)
-    return Template(
-        prefix=prefix, observation_record=observation_record, datasets=datasets,
-        ns=ns, datunit=datunit, nheader=nheader, niter=niter,
-        relaxation=relaxation, smoothing=smoothing, slipout=slipout,
-        gdout=output_names[:ngd], dependencies=dependencies,
-        original_files=original_files,
-    )
-
-
-def render_template(template, niter, inputs, slipout, outputs):
-    """Write the stage configuration with ndpar=0 and no blank lines."""
-    records = template.prefix + [template.observation_record]
-    for dataset, filename in zip(template.datasets, inputs):
-        records.extend((f"'{filename}'", dataset.settings))
-    records.extend(("0", f"{niter} '{template.relaxation}'",
-                    template.smoothing, f"'{slipout}'",
-                    " ".join(f"'{name}'" for name in outputs)))
-    return "\n".join(records) + "\n"
-
-
-@dataclass
-class Observations:
-    lines: list
-    indices: list
-    values: np.ndarray
-
-
-def read_observations(path, nheader, fixed_direction):
-    with path.open(newline="") as stream:
-        lines = stream.read().splitlines(keepends=True)
-    ncolumns = 4 if fixed_direction else 6
-    indices = list(range(nheader, len(lines)))
-    if not indices or any(len(lines[i].split()) != ncolumns for i in indices):
-        raise ValueError(f"{path}: require header plus nonempty {ncolumns}-column rows")
-    values = np.array([lines[i].upper().replace("D", "E").split() for i in indices], dtype=float)
-    if not np.all(np.isfinite(values)) or np.any(values[:, 3] <= 0):
-        raise ValueError(f"{path}: invalid observation/error")
-    return Observations(lines, indices, values)
 
 
 def read_prediction(path, observations):
@@ -186,7 +54,7 @@ def write_synthetic(path, observations, prediction, tokens, noise_scale, rng):
         raise ValueError("nonfinite synthetic observations/noise")
     lines = observations.lines.copy()
     for index, token in zip(observations.indices, tokens):
-        match = list(re.finditer(r"\S+", lines[index]))[2]
+        match = list(re.finditer(r"[^,\s!]+", lines[index].split("!", 1)[0]))[2]
         lines[index] = lines[index][:match.start()] + token + lines[index][match.end():]
     with path.open("w", newline="") as stream:
         stream.write("".join(lines))
@@ -314,7 +182,7 @@ def write_reports(directory, model_rows, data_rows, noise_scale, seed):
     print(f"Resolution metrics: {directory / MODEL_CSV}\nDataset fit: {directory / FIT_CSV}")
 
 
-def run_checkerboard(template_path, truth_path, executable, noise_scale=0.0, seed=0):
+def run_checkerboard(template_path, executable, noise_scale=0.0, seed=0):
     """Check inputs, forward model, synthesize observations, invert and report."""
     if not np.isfinite(noise_scale) or noise_scale < 0:
         raise ValueError("require finite noise_scale>=0")
@@ -322,13 +190,14 @@ def run_checkerboard(template_path, truth_path, executable, noise_scale=0.0, see
 
     # Inputs: the truth must retain the template's geometry and patch order.
     template_path = template_path.resolve(strict=True)
-    truth_path = truth_path.resolve(strict=True)
     executable = executable.resolve(strict=True)
     if not executable.is_file() or not os.access(executable, os.X_OK):
         raise ValueError(f"SDM executable is not executable: {executable}")
     directory = template_path.parent
-    template = parse_template(template_path)
-    baseline = (directory / template.slipout).resolve(strict=True)
+    template = parse_input(template_path)
+    if template.niter <= 0:
+        raise ValueError("Input must specify positive inversion iterations")
+    truth_path = (directory / template.slipout).resolve(strict=True)
     dependencies = [(directory / name).resolve(strict=True) for name in template.dependencies]
     # Native reads one factor per physical row and cycles the list as needed.
     relaxation = directory / template.relaxation
@@ -340,8 +209,6 @@ def run_checkerboard(template_path, truth_path, executable, noise_scale=0.0, see
     truth = [values for _, values in read_model(truth_path)[1]]
     if len(truth) != template.ns:
         raise ValueError("Model segment count differs from template")
-    baseline_model = [values for _, values in read_model(baseline)[1]]
-    check_geometry(truth, baseline_model, "original inversion")
     observation_paths = [(directory / dataset.filename).resolve(strict=True)
                          for dataset in template.datasets]
     observations = [read_observations(path, template.nheader, dataset.fixed_direction)
@@ -360,7 +227,7 @@ def run_checkerboard(template_path, truth_path, executable, noise_scale=0.0, see
                        *(f"s{i:02d}_" + inverse_model for i in range(1, template.ns + 1))]
     generated = [forward_config, inverse_config, *forward_outputs, *inverse_outputs,
                  *synthetic_names, forward_log, inverse_log, MODEL_CSV, FIT_CSV]
-    protected = [template_path, truth_path, baseline, executable,
+    protected = [template_path, truth_path, executable,
                  *dependencies, *observation_paths]
     # Protect the template's original prediction outputs too, if already present.
     protected.extend(directory / name for name in template.original_files
@@ -372,7 +239,7 @@ def run_checkerboard(template_path, truth_path, executable, noise_scale=0.0, see
 
     # Forward modelling: niter=0 keeps the copied truth slip unchanged.
     shutil.copyfile(truth_path, directory / forward_model)
-    (directory / forward_config).write_text(render_template(
+    (directory / forward_config).write_text(render_input(
         template, 0, [dataset.filename for dataset in template.datasets],
         forward_model, forward_predictions))
     count = sum(len(obs.values) for obs in observations)
@@ -396,7 +263,7 @@ def run_checkerboard(template_path, truth_path, executable, noise_scale=0.0, see
         synthetic.append(data)
 
     # Inversion: keep the template's iterations, weights and smoothing.
-    (directory / inverse_config).write_text(render_template(
+    (directory / inverse_config).write_text(render_input(
         template, template.niter, synthetic_names, inverse_model, inverse_predictions))
     print(f"Inverse: {inverse_config}, niter={template.niter}", flush=True)
     run_sdm(executable, directory, inverse_config, inverse_log, inverse_outputs)
@@ -417,15 +284,14 @@ def run_checkerboard(template_path, truth_path, executable, noise_scale=0.0, see
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("template", type=Path, help="SDM inversion template (.inp)")
-    parser.add_argument("checkerboard", type=Path, help="Existing checkerboard truth model")
+    parser.add_argument("input", type=Path, help="Checkerboard .inp; slipout names the truth model")
     parser.add_argument("--sdm", type=Path, default=(Path(__file__).resolve().parents[1]
                         / "SDM2025/SourceCode/sdm2025"), help="SDM2025 executable")
     parser.add_argument("--noise-scale", type=float, default=0.0,
                         help="Gaussian noise multiplier of original sigma (default: 0)")
     parser.add_argument("--seed", type=int, default=0, help="Nonnegative RNG seed (default: 0)")
     args = parser.parse_args()
-    run_checkerboard(args.template, args.checkerboard, args.sdm, args.noise_scale, args.seed)
+    run_checkerboard(args.input, args.sdm, args.noise_scale, args.seed)
 
 
 if __name__ == "__main__":

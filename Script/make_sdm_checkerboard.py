@@ -2,14 +2,15 @@
 r"""Create an SDM checkerboard slip model on the existing fault patches.
 
 Example, with slip in metres and checker cell sizes in kilometres:
-    python Script/make_sdm_checkerboard.py slip_model.dat checkerboard_9km.dat \
+    python Script/make_sdm_checkerboard.py case.inp -o checkerboard.inp \
         --cell-size 9 9 \
         --high-slip 1 --low-slip 0 --rake 0
 
-Input rows must have at least 13 columns in SDM order; additional columns
-are preserved. Use --skiprows for header lines (default: 1). Header text
-is not interpreted and is preserved. SDM forward modeling requires exactly
-one header line in the output.
+Read the model filename from case.inp. Write checkerboard.inp and its model
+checkerboard.dat in the same directory; default prefix: <input_stem>_checkerboard.
+The generated input retains the inversion settings, with correction disabled,
+and is passed to run_sdm_checkerboard.py. Existing input/model/data stay intact.
+Model rows have at least 13 SDM columns and one header; extra columns are kept.
 
 x_local_km is distance along the curved top trace; y_local_km is distance
 down dip. Each blank-line-separated segment uses its own local coordinates.
@@ -33,6 +34,8 @@ import re
 
 import numpy as np
 
+from sdm_input import parse_input, render_input, check_sdm_filename
+
 
 COLUMNS = (
     "lat_deg", "lon_deg", "depth_km", "x_local_km", "y_local_km",
@@ -42,7 +45,7 @@ COLUMNS = (
 SLIP_COLUMNS = (7, 8, 9, 12)
 
 
-def read_model(filename, skiprows=1):
+def read_model(filename):
     """Read an SDM table, keeping source lines and explicit segments.
 
     Return the original lines and a list of (line_indices, numeric_rows).
@@ -53,7 +56,7 @@ def read_model(filename, skiprows=1):
     lines = filename.read_text().splitlines(keepends=True)
     blocks = [[]]
     ncolumns = None
-    for index, line in enumerate(lines[skiprows:], skiprows):
+    for index, line in enumerate(lines[1:], 1):
         if line.strip():
             count = len(line.split())
             if ncolumns is None:
@@ -137,10 +140,9 @@ def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("input", type=Path, help="Slip model in SDM column order")
-    parser.add_argument("output", type=Path, help="Output checkerboard model")
-    parser.add_argument("--skiprows", type=int, default=1, metavar="N",
-                        help="Number of physical header lines to preserve and skip (default: 1)")
+    parser.add_argument("input", type=Path, help="SDM inversion input (.inp); reads its slipout model")
+    parser.add_argument("-o", "--output", type=Path,
+                        help="Output .inp in the input directory (default: <input_stem>_checkerboard.inp)")
     parser.add_argument("--cell-size", type=float, nargs=2, default=(9.0, 9.0),
                         metavar=("STRIKE_KM", "DIP_KM"),
                         help="checker cell sizes along strike and down dip (default: 9 9)")
@@ -156,13 +158,24 @@ def main():
     parser.add_argument("--phase", type=int, choices=(0, 1), default=0,
                         help="0: even checker indices have high slip; 1: swap (default: 0)")
     args = parser.parse_args()
-    if args.skiprows < 0:
-        parser.error("--skiprows must be nonnegative")
-
-    if (args.output.resolve() == args.input.resolve()
-            or (args.output.exists() and args.output.samefile(args.input))):
-        raise ValueError("the output must differ from the input slip model")
-    lines, segments = read_model(args.input, args.skiprows)
+    template = parse_input(args.input)
+    if template.niter <= 0:
+        parser.error("Input must specify positive inversion iterations")
+    directory = args.input.resolve().parent
+    output = (args.output or args.input.with_name(args.input.stem + "_checkerboard.inp")).resolve()
+    if output.parent != directory or output.suffix != ".inp":
+        parser.error("Output must be an .inp in the original input directory, keeping relative dependencies valid")
+    model_path = directory / template.slipout
+    truth_path = output.with_suffix(".dat")
+    predictions = [output.stem + "_" + Path(name).name for name in template.gdout]
+    protected = [args.input, model_path, *(directory / d.filename for d in template.datasets),
+                 *(directory / name for name in template.dependencies + template.original_files)]
+    for path in [output, truth_path, *(directory / name for name in predictions)]:
+        check_sdm_filename(path.name)
+        if any(path.resolve() == source.resolve() or
+               (path.exists() and source.exists() and path.samefile(source)) for source in protected):
+            raise ValueError(f"Output would overwrite an original file: {path}")
+    lines, segments = read_model(model_path)
     reports = []
     for number, (indices, model) in enumerate(segments, 1):
         updated, cells, high = make_checkerboard(
@@ -178,9 +191,11 @@ def main():
             f"high={np.count_nonzero(high)}, low={np.count_nonzero(~high)}"
         )
 
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text("".join(lines))
-    print(f"Saved {args.output}; cells={args.cell_size[0]:g} x {args.cell_size[1]:g} km; "
+    configuration = render_input(template, template.niter,
+                                 [d.filename for d in template.datasets], truth_path.name, predictions)
+    truth_path.write_text("".join(lines))
+    output.write_text(configuration)
+    print(f"Saved {output} and {truth_path}; cells={args.cell_size[0]:g} x {args.cell_size[1]:g} km; "
           f"slip={args.high_slip:g}/{args.low_slip:g} m; rake={args.rake:g} deg")
     for report in reports:
         print(report)

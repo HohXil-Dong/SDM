@@ -5,18 +5,21 @@ SDM separates segments with blank lines in its combined slip output.
 Longitude/latitude are in degrees; depth, local coordinates and patch
 dimensions are in km; slip amplitude is in m.
 
-Examples (run from the model directory):
-    python plot_slip.py slip_model.dat
-    python plot_slip.py slip_model.dat -o slip --title "Maduo"
-    python plot_slip.py slip_model.dat -o slip --format png
-    python plot_slip.py slip_model.dat --vmax 7 --cmap rainbow --elev 23 --azim -105
+Examples (run from the repository root):
+    python Script/plot_slip.py case.inp
+    python Script/plot_slip.py case.inp -o figures/slip --title "Maduo"
+    python Script/plot_slip.py case.inp --cpt /path/to/slip_white_rainbow.cpt --vmax 7
 
 The output prefix has no image extension: -o slip produces slip_3d.pdf,
-slip_s01.pdf, slip_s02.pdf, etc. PDF is the default; --format png selects PNG.
+slip_s01.pdf, slip_s02.pdf, etc., plus a 600 dpi PNG copy of every figure.
 No title is added by default. All segment views share one inches/km scale.
-Geometry is saved beside the input model as <model>_patches.dat (12 columns,
-UL/UR/LR/LL longitude, latitude, positive-down depth) and <model>_trace.gmt
+Geometry is saved beside the figures as <prefix>_patches.dat (12 columns,
+UL/UR/LR/LL longitude, latitude, positive-down depth) and <prefix>_trace.gmt
 (two-column longitude/latitude projection of each segment's top patch edges).
+Read slipout from .inp, relative to its directory. Plane arrows show hanging-wall
+motion relative to footwall: (cos(rake), -sin(rake)) in strike/down-dip axes.
+Only patches above 5% of the whole model's maximum slip have arrows.
+Their length is the same across all segments; --vmax does not change this cutoff.
 """
 
 import argparse
@@ -28,10 +31,12 @@ import numpy as np
 from matplotlib.collections import PolyCollection
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
+from sdm_input import parse_input
+
 
 REQUIRED = (
     "lat_deg", "lon_deg", "depth_km", "x_local_km", "y_local_km",
-    "length_km", "width_km", "slp_am_m", "strike_deg", "dip_deg",
+    "length_km", "width_km", "slp_am_m", "strike_deg", "dip_deg", "rake_deg",
 )
 RADIUS_KM = 6371.0088
 PLANE_SIZE_IN = 8.0          # Longest side of the largest segment's drawing area.
@@ -121,8 +126,8 @@ def geographic_vertices(model, patches):
 
 def write_geometry(filename, segments, vertices):
     """Write one 12-column row per patch and independent two-column top traces."""
-    patch_file = filename.with_name(f"{filename.stem}_patches.dat")
-    trace_file = filename.with_name(f"{filename.stem}_trace.gmt")
+    patch_file = filename.with_name(f"{filename.name}_patches.dat")
+    trace_file = filename.with_name(f"{filename.name}_trace.gmt")
     columns = " ".join(
         f"lon_{corner}[deg] lat_{corner}[deg] depth_{corner}[km]"
         for corner in ("UL", "UR", "LR", "LL")
@@ -195,7 +200,13 @@ def plane_vertices(segment):
     ])
 
 
-def plot_plane(segment, patches, norm, cmap, title, scale):
+def slip_directions(segment):
+    """Unit hanging-wall displacement in strike/down-dip coordinates."""
+    rake = np.deg2rad(segment["rake_deg"])
+    return np.column_stack((np.cos(rake), -np.sin(rake)))
+
+
+def plot_plane(segment, patches, norm, cmap, title, scale, arrow_length, arrow_cutoff):
     """Draw one segment using the inches/km scale shared by all segments."""
     xy = patches.reshape(-1, 2)
     xmin, ymin = xy.min(axis=0)
@@ -217,9 +228,17 @@ def plot_plane(segment, patches, norm, cmap, title, scale):
         edgecolors=(0, 0, 0, 0.15), linewidths=0.15,
     )
     ax.add_collection(poly)
+    active = segment["slp_am_m"] > arrow_cutoff
+    direction = slip_directions(segment)[active] * arrow_length
+    ax.quiver(segment["x_local_km"][active], segment["y_local_km"][active],
+              direction[:, 0], direction[:, 1], angles="xy", scale_units="xy", scale=1,
+              pivot="mid", units="inches", width=0.008, headwidth=3, headlength=4,
+              color="black")
     ax.set_xlim(xmin, xmax)
     ax.set_ylim(ymax, ymin)
     ax.set_aspect("equal", adjustable="box")
+    ax.set_xlabel("Along strike (km)")
+    ax.set_ylabel("Down dip (km)")
     ax.set_title(title)
     cax = fig.add_axes([(left + plot_width + bar_gap) / fig_width,
                         bar_bottom / fig_height, bar_width / fig_width,
@@ -229,55 +248,104 @@ def plot_plane(segment, patches, norm, cmap, title, scale):
 
 
 def save_figure(fig, filename):
-    fig.savefig(filename, dpi=300, bbox_inches="tight", pad_inches=0.02)
+    for suffix in (".pdf", ".png"):
+        output = filename.with_suffix(suffix)
+        fig.savefig(output, dpi=600, bbox_inches="tight", pad_inches=0.02)
+        print(output)
     plt.close(fig)
-    print(filename)
+
+
+def read_cpt(path):
+    """Read RGB CPTs (z r/g/b z r/g/b); preserve nonuniform bins and jumps.
+
+    The CPT domain is rescaled onto 0..vmax by the plot's Normalize, matching
+    GMT makecpt -T0/vmax. This supports the supplied FFI RGB palette collection.
+    """
+    rows, special = [], {}
+    for line in path.read_text().splitlines():
+        if "COLOR_MODEL" in line and line.split("=", 1)[-1].strip() != "RGB":
+            raise ValueError("--cpt requires an RGB palette")
+        tokens = line.split("#", 1)[0].split()
+        if not tokens:
+            continue
+        if tokens[0] in ("B", "F", "N"):
+            special[tokens[0]] = np.array(tokens[1].split("/"), dtype=float) / 255
+        elif len(tokens) == 4:
+            rows.append((float(tokens[0]), np.array(tokens[1].split("/"), dtype=float)/255,
+                         float(tokens[2]), np.array(tokens[3].split("/"), dtype=float)/255))
+        else:
+            raise ValueError(f"{path}: expected z r/g/b z r/g/b")
+    if not rows:
+        raise ValueError(f"{path}: empty palette")
+    for i, (lo, c0, hi, c1) in enumerate(rows):
+        if (not np.isfinite([lo, hi]).all() or lo >= hi
+                or (i and not np.isclose(lo, rows[i-1][2], rtol=0, atol=1e-10))):
+            raise ValueError("CPT intervals must increase and be contiguous")
+        for color in (c0, c1):
+            if color.shape != (3,) or not np.isfinite(color).all() or np.any((color < 0) | (color > 1)):
+                raise ValueError("CPT RGB values must be between 0 and 255")
+    start, end = rows[0][0], rows[-1][2]
+    channels = {}
+    for channel, name in enumerate(("red", "green", "blue")):
+        points = [(0, rows[0][1][channel], rows[0][1][channel])]
+        for previous, current in zip(rows, rows[1:]):
+            points.append(((current[0]-start)/(end-start), previous[3][channel], current[1][channel]))
+        points.append((1, rows[-1][3][channel], rows[-1][3][channel]))
+        channels[name] = points
+    cmap = mpl.colors.LinearSegmentedColormap(path.stem, channels, N=4096)
+    for code, setter in (("B", cmap.set_under), ("F", cmap.set_over), ("N", cmap.set_bad)):
+        if code in special:
+            setter(special[code])
+    return cmap
 
 
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("filename", nargs="?", type=Path, default=Path("slip_model.dat"),
-                        help="SDM model with blank lines separating segments")
+    parser.add_argument("input", type=Path, help="SDM .inp; reads the slipout model it names")
     parser.add_argument("-o", "--output", type=Path,
                         help="output filename prefix without an image extension")
-    parser.add_argument("--format", choices=("pdf", "png"), default="pdf",
-                        help="figure format (default: pdf)")
     parser.add_argument("--title", default="", help="optional title for each figure")
     parser.add_argument("--vmax", type=float,
                         help="colorbar maximum in metres (default: model maximum)")
-    parser.add_argument("--cmap", default="viridis", help="Matplotlib colormap")
+    colors = parser.add_mutually_exclusive_group()
+    colors.add_argument("--cmap", default="viridis", help="Matplotlib colormap (default: viridis)")
+    colors.add_argument("--cpt", type=Path, help="RGB GMT CPT file, rescaled to 0..vmax")
     parser.add_argument("--elev", type=float, default=23, help="3-D elevation in degrees")
     parser.add_argument("--azim", type=float, default=-105, help="3-D azimuth in degrees")
     args = parser.parse_args()
     if args.output is not None and not args.output.name:
         parser.error("-o expects a nonempty filename prefix")
     if args.output is not None and args.output.suffix.lower() in (".pdf", ".png"):
-        parser.error("-o expects a prefix without .pdf/.png; select --format instead")
+        parser.error("-o expects a prefix without .pdf/.png; both formats are saved")
 
-    segments = read_model(args.filename)
+    config = parse_input(args.input)
+    filename = args.input.resolve().parent / config.slipout
+    segments = read_model(filename)
     model = np.concatenate(segments)
     vmax = args.vmax if args.vmax is not None else model["slp_am_m"].max()
     if not np.isfinite(vmax) or vmax <= 0:
         raise ValueError("--vmax must be finite and positive")
     norm = mpl.colors.Normalize(0, vmax, clip=True)
-    cmap = mpl.colormaps[args.cmap]
-    output = args.output or args.filename.with_suffix("")
+    cmap = read_cpt(args.cpt) if args.cpt else mpl.colormaps[args.cmap]
+    output = args.output or filename.with_suffix("")
     output.parent.mkdir(parents=True, exist_ok=True)
     mpl.rcParams.update({"font.size": 9, "axes.linewidth": 0.8,
                          "xtick.direction": "out", "ytick.direction": "out"})
 
     patches = patch_vertices(model)
     vertices = geographic_vertices(model, patches)
-    write_geometry(args.filename, segments, vertices)
+    write_geometry(output, segments, vertices)
     fig = plot_3d(model, patches, vertices, norm, cmap, args.title, args.elev, args.azim)
-    save_figure(fig, output.with_name(f"{output.name}_3d.{args.format}"))
+    save_figure(fig, output.with_name(f"{output.name}_3d.pdf"))
     planes = [plane_vertices(segment) for segment in segments]
     scale = PLANE_SIZE_IN / max(np.ptp(plane.reshape(-1, 2), axis=0).max() for plane in planes)
+    arrow_length = 0.65 * min(model["length_km"].min(), model["width_km"].min())
+    arrow_cutoff = 0.05 * model["slp_am_m"].max()
     for number, (segment, plane) in enumerate(zip(segments, planes, strict=True), 1):
-        fig = plot_plane(segment, plane, norm, cmap, args.title, scale)
-        save_figure(fig, output.with_name(f"{output.name}_s{number:02d}.{args.format}"))
+        fig = plot_plane(segment, plane, norm, cmap, args.title, scale, arrow_length, arrow_cutoff)
+        save_figure(fig, output.with_name(f"{output.name}_s{number:02d}.pdf"))
 
 
 if __name__ == "__main__":
