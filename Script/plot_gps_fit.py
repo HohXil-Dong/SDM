@@ -4,7 +4,8 @@
 By default, group positive N/E/U datasets with identical station coordinates
 and row order. Ambiguous groups require -g 1,2 [-g 3,4,5]. Directions come
 from incidence/azimuth, never from the filenames or order of -g numbers.
-Fit = prediction + correction; values retain the .inp displacement unit.
+Obs = observation - correction; fit = prediction; residual = obs - fit.
+Plots and the exported table retain the .inp displacement unit.
 Save GPS1_hor/GPS1_ver, etc., as PDF and 600 dpi PNG. Group numbers follow
 the selected groups' order in .inp; map coordinates use decimal degrees.
 """
@@ -49,12 +50,12 @@ def gps_groups(config, coordinates, selections):
 
 
 def gps_table(ids, components, fits):
-    """lon lat E/N/U observations, total fits, total residuals; missing U -> NaN."""
+    """lon lat E/N/U corrected observations, predictions, residuals; missing U -> NaN."""
     values = np.full((len(fits[ids[0]]), 11), np.nan)
     values[:, :2] = fits[ids[0]][:, [1, 0]]
     for i in ids:
         axis = "ENU".index(components[i])
-        obs, fit = fits[i][:, 2], fits[i][:, 4] + fits[i][:, 5]
+        obs, fit = fits[i][:, 2] - fits[i][:, 5], fits[i][:, 4]
         values[:, 2+axis], values[:, 5+axis], values[:, 8+axis] = obs, fit, obs-fit
     return values
 

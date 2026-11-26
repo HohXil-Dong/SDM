@@ -2044,7 +2044,7 @@ Fortran 命名、旧注释或输出拼写本身不改变上述数学关系。本
 
 `check_sdm_input.py` 按当前输入记录顺序检查基础格式、参数范围和依赖文件；输出项缺失、多余或格式损坏时按数据集顺序补全。它不改变几何、观测或反演参数，也不判断矩阵秩与可辨识性。
 
-`plot_gps_fit.py`、`plot_insar_fit.py` 读取 `gdout`，图中总拟合为 prediction＋correction，总残差为 observation−总拟合；不直接使用未扣校正的输出 residual 列。数据值保持输入单位，标签由 `datunit` 决定。地图覆盖层由 `slipout` 几何直接计算。三个绘图入口均同时保存 PDF 和 600 dpi PNG；地理坐标轴用十进制度，拟合标识用 `obs/fit/res`。InSAR 使用 GMT 原生 `polar` 色带和观测文件前缀命名；GPS 按所选组的输入顺序命名为 `GPS1_hor/ver` 等。
+`plot_gps_fit.py`、`plot_insar_fit.py` 读取 `gdout`，图中 `obs` 为校正后的观测 observation−correction，`fit` 为滑移预测 prediction，`res` 为 observation−correction−prediction；GPS 导出表也采用这一定义。不直接使用未扣校正的输出 residual 列。数据值保持输入单位，标签由 `datunit` 决定。地图覆盖层由 `slipout` 几何直接计算。三个绘图入口均同时保存 PDF 和 600 dpi PNG；地理坐标轴用十进制度，拟合标识用 `obs/fit/res`。InSAR 使用 GMT 原生 `polar` 色带和观测文件前缀命名；GPS 按所选组的输入顺序命名为 `GPS1_hor/ver` 等。
 
 `plot_slip.py` 读取 `slipout`。对于上盘相对下盘运动，源码的走向/上倾分量为 $(S\cos\theta,S\sin\theta)$，文件的走向/下倾分量为 $(S\cos\theta,-S\sin\theta)$。平面图横轴沿走向、纵轴下倾且向下增加，所以箭头为
 

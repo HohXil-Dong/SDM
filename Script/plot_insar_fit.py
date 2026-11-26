@@ -3,8 +3,8 @@
 
 Default selection: pointwise or oblique fixed observation directions. Use -i
 5,6,7,8 to specify dataset numbers explicitly (including axis-aligned SAR).
-Each figure has obs, fit and res panels. Fit includes correction;
-residual = observation - fit. Original displacement signs and units are kept.
+Each figure has obs, fit and res panels: obs = observation - correction,
+fit = prediction, res = obs - fit. Displacement signs and units are kept.
 Use the observation file stem for PDF and 600 dpi PNG names, GMT's native
 polar palette, and decimal-degree map coordinates.
 """
@@ -25,7 +25,8 @@ def symmetric_range(values):
 
 
 def plot_insar(fit, output, patches, traces, region, data_range, residual_range, unit):
-    values = np.column_stack((fit[:, [1, 0, 2]], fit[:, 4]+fit[:, 5], fit[:, 2]-fit[:, 4]-fit[:, 5]))
+    obs, prediction = fit[:, 2] - fit[:, 5], fit[:, 4]
+    values = np.column_stack((fit[:, [1, 0]], obs, prediction, obs - prediction))
     with gmt_figure(output, patches, traces) as directory:
         for name, limits in (("data", data_range), ("residual", residual_range)):
             palette = gmt("makecpt", "-Cpolar", f"-T{limits}", "-D", "-H", cwd=directory)
@@ -62,9 +63,9 @@ def main():
     output_dir = args.output_dir or args.input.resolve().parent
     for i, name in zip(ids, names, strict=True):
         fit = fits[i]
-        prediction = fit[:, 4] + fit[:, 5]
-        data_range = args.data_range or symmetric_range(np.concatenate((fit[:, 2], prediction)))
-        residual_range = args.residual_range or symmetric_range(fit[:, 2]-prediction)
+        obs, prediction = fit[:, 2] - fit[:, 5], fit[:, 4]
+        data_range = args.data_range or symmetric_range(np.concatenate((obs, prediction)))
+        residual_range = args.residual_range or symmetric_range(obs - prediction)
         region = map_region(coordinates[i], patches, args.region)
         output = output_dir / (name + ".pdf")
         print(f"InSAR dataset {i+1}: data range={data_range}, residual range={residual_range} {unit_label(config.datunit)}")

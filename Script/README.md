@@ -99,7 +99,7 @@ python Script/plot_slip.py maduo/Inv3/invwork_checkerboard.inp
 | 拟合输出 | `lat lon observation residual prediction correction` | 一行 |
 | 滑动输出 | `lat lon depth x_local y_local length width slip_strike slip_down_dip amplitude strike dip rake [...]` | 一行，空行分段 |
 
-六列观测与六列拟合含义不同。总拟合为第 5＋6 列，总残差为第 3 列减总拟合；原第 4 列未扣 correction，不能作为误差。位移/误差不做隐式转换，`datunit` 为米/输入单位，图例由其给出 m/cm/mm 或数值比例。角度为度，深度/局部坐标/尺寸为 km，滑动为 m。
+六列观测与六列拟合含义不同。GPS/InSAR 图中 `obs` 为校正后的观测（第 3−6 列），`fit` 为滑移预测（第 5 列），`res` 为两者之差（第 3−6−5 列）；GPS 导出表的 `*_obs`、`*_fit`、`*_res` 也采用这一定义。原第 4 列未扣 correction，不能直接作为校正后的残差。自动色标范围和 GPS 箭头比例按校正后的观测及滑移预测计算。位移/误差不做隐式转换，`datunit` 为米/输入单位，图例由其给出 m/cm/mm 或数值比例。角度为度，深度/局部坐标/尺寸为 km，滑动为 m。
 
 投影为 `d=U*cos(i)+N*sin(i)*cos(a)+E*sin(i)*sin(a)`；入射角自向上方向起算，方位角自北顺时针，不自动反转 LOS 符号。输出滑动为 `S*cos(rake)`、`-S*sin(rake)`，内部第二分量为上倾。当前反演以等面积或近似等面积子断层为前提，脚本不改变网格或增加面积校正。滑动图局部球面近似的半径 6371.0088 km 与校正矩阵的半径分别保留。
 
