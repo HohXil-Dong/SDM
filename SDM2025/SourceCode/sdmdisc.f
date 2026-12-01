@@ -476,7 +476,7 @@ c
 c
 c         search upper neighboring patch
 c
-          if(pz(ips).le.dwid(ips)*dsin(di))then
+          if(pz(ips).le.dwid(ips)*dsin(dip(ips)*DEG2RAD))then
             ipsu(ips)=-1
           else
             ipsu(ips)=0

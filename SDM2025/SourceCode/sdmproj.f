@@ -60,6 +60,8 @@ c           ATAN2 gives signed rake; wrap only for [0,360].
               endif
             endif
           endif
+c         Rake projection can shorten slip; cap its current amplitude.
+          slp=dsqrt(slpmdl(1,ips)**2+slpmdl(2,ips)**2)
           if(slp.gt.maxslip(is))then
             slpmdl(1,ips)=slpmdl(1,ips)*maxslip(is)/slp
             slpmdl(2,ips)=slpmdl(2,ips)*maxslip(is)/slp

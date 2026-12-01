@@ -54,10 +54,12 @@ c
       enddo
 c
       if(ismooth.eq.1)then
+c       Legacy slip curvature: sqrt(area)/length**2 or /width**2.
+c       Zero exterior slip at sides/bottom; copy slip at free surface.
         do ips=1,nps
           do jps=1,nps
-            dal=parea(jps)/dlen(jps)**2
-            daw=parea(jps)/dwid(jps)**2
+            dal=1.d0/dlen(jps)**2
+            daw=1.d0/dwid(jps)**2
             do ira=1,2
               do i=1,4
                 dcg(i)=0.d0
@@ -67,15 +69,10 @@ c
                 fud(i)=0.d0
               enddo
               if(ips.eq.jps)then
-                if(ipsl(jps).le.0.or.ipsr(jps).le.0)then
-                  flr(0)=1.d0
-                else
-                  flr(0)=2.d0
-                endif
-                if(ipsu(jps).le.0.or.ipsd(jps).le.0)then
+                flr(0)=2.d0
+                fud(0)=2.d0
+                if(ipsu(jps).eq.-1)then
                   fud(0)=1.d0
-                else
-                  fud(0)=2.d0
                 endif
               else if(ips.eq.ipsl(jps))then
                 flr(-1)=1.d0
